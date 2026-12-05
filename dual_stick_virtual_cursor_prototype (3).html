@@ -1,0 +1,1589 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dual-Stick Virtual Cursor Prototype</title>
+  <!-- Load Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Load Inter & JetBrains Mono Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    /* Custom subtle scrollbars for the scrollable playground */
+    #scroll-workspace::-webkit-scrollbar {
+      width: 10px;
+    }
+    #scroll-workspace::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    #scroll-workspace::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 9999px;
+      border: 2px solid #0f172a;
+    }
+    #scroll-workspace::-webkit-scrollbar-thumb:hover {
+      background: #475569;
+    }
+
+    /* Virtual hover state applied dynamically when the secondary virtual cursor hovers an element */
+    .virtual-hover {
+      outline: 2px solid #38bdf8 !important;
+      outline-offset: 2px;
+      transform: translateY(-1px);
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.35) !important;
+    }
+
+    /* Highlight ring for HUD items navigated via Gamepad D-Pad/A/Y mode */
+    .hud-gamepad-focus {
+      outline: 2px solid #f472b6 !important;
+      outline-offset: 3px;
+      background-color: rgba(244, 114, 182, 0.12) !important;
+      border-radius: 0.5rem;
+    }
+
+    /* Range input styling */
+    input[type="range"] {
+      accent-color: #38bdf8;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans w-screen h-screen overflow-hidden select-none relative">
+
+  <!-- ===================================================================== -->
+  <!-- 1. FULLSCREEN TRANSPARENT OVERLAY (Renders Primary & Secondary Rings) -->
+  <!-- ===================================================================== -->
+  <svg id="cursor-overlay" class="fixed inset-0 w-full h-full pointer-events-none z-50" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <!-- Glow filter for active cursor -->
+      <filter id="glow-cyan" x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation="3" result="blur" />
+        <feComposite in="SourceGraphic" in2="blur" operator="over" />
+      </filter>
+      <filter id="glow-amber" x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation="2.5" result="blur" />
+        <feComposite in="SourceGraphic" in2="blur" operator="over" />
+      </filter>
+    </defs>
+
+    <!-- Screen Center Crosshair -->
+    <g id="screen-center-marker" opacity="0.45">
+      <line id="center-h" stroke="#64748b" stroke-width="1" />
+      <line id="center-v" stroke="#64748b" stroke-width="1" />
+      <circle id="center-dot" r="3" fill="#94a3b8" />
+    </g>
+
+    <!-- Primary Virtual Cursor Boundary (Centered on Screen) -->
+    <circle
+      id="primary-boundary-ring"
+      fill="rgba(56, 189, 248, 0.03)"
+      stroke="#38bdf8"
+      stroke-width="1.5"
+      stroke-dasharray="8 6"
+      opacity="0.65"
+    />
+
+    <!-- Vector Line: Screen Center -> Primary Cursor -->
+    <line
+      id="vec-center-to-primary"
+      stroke="#38bdf8"
+      stroke-width="1.5"
+      stroke-opacity="0.45"
+    />
+
+    <!-- Secondary Virtual Cursor Boundary (Anchored on Primary Cursor) -->
+    <circle
+      id="secondary-boundary-ring"
+      fill="rgba(251, 191, 36, 0.06)"
+      stroke="#fbbf24"
+      stroke-width="1.75"
+      opacity="0.85"
+    />
+
+    <!-- Vector Line: Primary Cursor -> Secondary Cursor -->
+    <line
+      id="vec-primary-to-secondary"
+      stroke="#fbbf24"
+      stroke-width="1.75"
+      stroke-opacity="0.7"
+    />
+
+    <!-- Primary Virtual Cursor Anchor Node -->
+    <g id="primary-node" filter="url(#glow-cyan)">
+      <circle id="primary-dot-outer" r="9" fill="none" stroke="#38bdf8" stroke-width="2" />
+      <circle id="primary-dot-inner" r="3.5" fill="#38bdf8" />
+    </g>
+
+    <!-- Secondary Virtual Cursor (Actual Pointer / Reticle) -->
+    <g id="secondary-cursor-group" filter="url(#glow-amber)">
+      <!-- Click pulse ring -->
+      <circle id="click-ripple" r="14" fill="none" stroke="#34d399" stroke-width="2" opacity="0" />
+      <!-- Precision Crosshair -->
+      <circle id="secondary-ring" r="10" fill="rgba(15, 23, 42, 0.35)" stroke="#fbbf24" stroke-width="2" />
+      <line id="sec-cross-h" stroke="#fbbf24" stroke-width="1.5" />
+      <line id="sec-cross-v" stroke="#fbbf24" stroke-width="1.5" />
+      <!-- Pointer Tip Arrow -->
+      <polygon id="secondary-arrow" points="0,0 0,18 5,14 9,22 12,20 8,12 14,12" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" />
+    </g>
+  </svg>
+
+  <!-- ===================================================================== -->
+  <!-- 2. CUSTOM RIGHT-CLICK (LT / RMB) CONTEXT MENU                         -->
+  <!-- ===================================================================== -->
+  <div
+    id="virtual-context-menu"
+    class="fixed hidden z-40 w-56 bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-xl shadow-2xl p-1.5 text-sm"
+  >
+    <div id="ctx-target-label" class="px-3 py-1.5 text-xs font-mono text-amber-400 border-b border-slate-800 truncate">
+      Target: None
+    </div>
+    <button
+      type="button"
+      data-ctx-action="highlight"
+      class="w-full text-left px-3 py-2 mt-1 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center justify-between transition"
+    >
+      <span>Toggle Neon Highlight</span>
+      <span class="text-xs text-slate-400 font-mono">RT</span>
+    </button>
+    <button
+      type="button"
+      data-ctx-action="boost"
+      class="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center justify-between transition"
+    >
+      <span>+5 Bonus Score</span>
+      <span class="text-xs text-emerald-400 font-mono">+5</span>
+    </button>
+    <button
+      type="button"
+      data-ctx-action="close"
+      class="w-full text-left px-3 py-2 rounded-lg hover:bg-rose-950/60 text-rose-300 flex items-center justify-between transition"
+    >
+      <span>Dismiss Menu</span>
+      <span class="text-xs text-slate-500 font-mono">ESC</span>
+    </button>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- 3. FLOATING COLLAPSIBLE CONTROL & TELEMETRY HUD                       -->
+  <!-- ===================================================================== -->
+  <aside
+    id="hud-panel"
+    class="fixed top-4 left-4 z-30 w-80 sm:w-96 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-2xl shadow-2xl transition-all duration-200"
+  >
+    <!-- HUD Header -->
+    <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+      <div class="flex items-center gap-2.5">
+        <span id="gamepad-status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
+        <div>
+          <h1 class="text-sm font-bold tracking-tight text-white">Dual-Stick Cursor Lab</h1>
+          <p id="gamepad-status-text" class="text-[11px] font-mono text-slate-400 truncate max-w-[200px]">
+            Press any button on controller...
+          </p>
+        </div>
+      </div>
+      <button
+        id="toggle-hud-btn"
+        type="button"
+        class="px-2.5 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition"
+      >
+        Minimize
+      </button>
+    </div>
+
+    <!-- HUD Body -->
+    <div id="hud-body" class="p-4 space-y-4 max-h-[82vh] overflow-y-auto">
+      <!-- Quick Control Legend -->
+      <div class="grid grid-cols-2 gap-2 text-[11px] font-mono bg-slate-950/70 p-2.5 rounded-xl border border-slate-800">
+        <div class="flex items-center justify-between">
+          <span class="text-cyan-400 font-semibold" id="legend-primary-stick">L-Stick:</span>
+          <span class="text-slate-300">Primary Anchor</span>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="text-amber-400 font-semibold" id="legend-secondary-stick">R-Stick:</span>
+          <span class="text-slate-300">Fine Cursor</span>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="text-emerald-400 font-semibold">RT (R2):</span>
+          <span class="text-slate-300">LMB / Drag</span>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="text-purple-400 font-semibold">LT (L2):</span>
+          <span class="text-slate-300">Right Click (RMB)</span>
+        </div>
+        <div class="col-span-2 flex items-center justify-between pt-1 border-t border-slate-800/80">
+          <span class="text-sky-300 font-semibold">D-Pad Up/Down:</span>
+          <span class="text-slate-300">Scroll Page</span>
+        </div>
+        <div class="col-span-2 flex items-center justify-between pt-1 border-t border-slate-800/80">
+          <span class="text-pink-400 font-semibold">Y Button:</span>
+          <span id="hud-nav-status" class="text-slate-300">Toggle HUD D-Pad Nav</span>
+        </div>
+      </div>
+
+      <!-- Note & Quick Preset for Corner Reach -->
+      <div class="bg-amber-950/30 border border-amber-500/30 rounded-xl p-2.5 space-y-2">
+        <p class="text-[11px] text-amber-200/90 leading-snug">
+          <strong class="text-amber-300">Tip:</strong> Dragging the region sliders below with the virtual cursor shifts the rings mid-drag. Use a real mouse or press <span class="font-mono font-bold text-pink-300">Y</span> on your gamepad to adjust settings with <span class="font-mono text-pink-300">D-Pad / A</span>.
+        </p>
+        <div class="flex items-center gap-2">
+          <button
+            id="preset-corner-reach-btn"
+            type="button"
+            data-hud-nav="true"
+            data-hud-type="button"
+            class="w-full py-1.5 px-2.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-[11px] font-semibold text-cyan-200 transition"
+          >
+            Preset: Full 4-Corner Reach (Auto-Fit)
+          </button>
+          <button
+            id="preset-default-btn"
+            type="button"
+            data-hud-nav="true"
+            data-hud-type="button"
+            class="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-300 transition"
+          >
+            100%
+          </button>
+        </div>
+      </div>
+
+      <!-- Sliders for Primary & Secondary Region Sizes -->
+      <div class="space-y-3">
+        <!-- Primary Circle Radius (% of viewport height) -->
+        <div class="p-1.5 -mx-1.5 transition" data-hud-nav="true" data-hud-type="slider" data-target-input="primary-radius-slider">
+          <div class="flex justify-between text-xs mb-1">
+            <label for="primary-radius-slider" class="font-medium text-cyan-300">
+              Primary Region Radius
+            </label>
+            <span id="primary-radius-val" class="font-mono text-cyan-400">100% of Height (0px)</span>
+          </div>
+          <input
+            id="primary-radius-slider"
+            type="range"
+            min="40"
+            max="160"
+            value="100"
+            class="w-full h-2 bg-slate-800 rounded-lg cursor-pointer"
+          />
+          <p class="text-[10px] text-slate-400 mt-0.5">
+            100% touches top &amp; bottom edges in a perfect circle.
+          </p>
+        </div>
+
+        <!-- Secondary Circle Radius (px) -->
+        <div class="p-1.5 -mx-1.5 transition" data-hud-nav="true" data-hud-type="slider" data-target-input="secondary-radius-slider">
+          <div class="flex justify-between text-xs mb-1">
+            <label for="secondary-radius-slider" class="font-medium text-amber-300">
+              Secondary Fine Region Radius
+            </label>
+            <span id="secondary-radius-val" class="font-mono text-amber-400">180 px</span>
+          </div>
+          <input
+            id="secondary-radius-slider"
+            type="range"
+            min="30"
+            max="500"
+            value="180"
+            class="w-full h-2 bg-slate-800 rounded-lg cursor-pointer"
+          />
+          <p class="text-[10px] text-slate-400 mt-0.5">
+            Anchored to Primary dot. Allows reaching widescreen corners.
+          </p>
+        </div>
+
+        <!-- Stick Deadzone & Scroll Speed -->
+        <div class="grid grid-cols-2 gap-3">
+          <div class="p-1.5 -mx-1.5 transition" data-hud-nav="true" data-hud-type="slider" data-target-input="deadzone-slider">
+            <div class="flex justify-between text-xs mb-1">
+              <label for="deadzone-slider" class="text-slate-300">Deadzone</label>
+              <span id="deadzone-val" class="font-mono text-slate-400">0.08</span>
+            </div>
+            <input
+              id="deadzone-slider"
+              type="range"
+              min="0"
+              max="0.30"
+              step="0.01"
+              value="0.08"
+              class="w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+            />
+          </div>
+          <div class="p-1.5 -mx-1.5 transition" data-hud-nav="true" data-hud-type="slider" data-target-input="scroll-speed-slider">
+            <div class="flex justify-between text-xs mb-1">
+              <label for="scroll-speed-slider" class="text-slate-300">D-Pad Scroll</label>
+              <span id="scroll-speed-val" class="font-mono text-slate-400">14 px</span>
+            </div>
+            <input
+              id="scroll-speed-slider"
+              type="range"
+              min="4"
+              max="36"
+              step="1"
+              value="14"
+              class="w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+            />
+          </div>
+        </div>
+      </div>
+
+      <!-- Options: Swap Sticks & Overlay Visibility -->
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <label
+          data-hud-nav="true"
+          data-hud-type="checkbox"
+          data-target-input="swap-sticks-checkbox"
+          class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer p-1 transition"
+        >
+          <input id="swap-sticks-checkbox" type="checkbox" class="rounded bg-slate-800 border-slate-600 text-sky-500" />
+          <span>Swap Left/Right Sticks</span>
+        </label>
+        <label
+          data-hud-nav="true"
+          data-hud-type="checkbox"
+          data-target-input="show-rings-checkbox"
+          class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer p-1 transition"
+        >
+          <input id="show-rings-checkbox" type="checkbox" checked class="rounded bg-slate-800 border-slate-600 text-sky-500" />
+          <span>Show Guide Rings</span>
+        </label>
+      </div>
+
+      <!-- No-Gamepad Simulator Pads (Drag with Mouse to test math without controller) -->
+      <div class="pt-2 border-t border-slate-800">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Mouse Stick Simulator (Optional)
+          </span>
+          <span class="text-[10px] text-slate-500">Drag pads below</span>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <!-- Left Virtual Stick Pad -->
+          <div class="flex flex-col items-center bg-slate-950/80 p-2 rounded-xl border border-slate-800">
+            <div
+              id="sim-stick-left"
+              class="relative w-20 h-20 rounded-full bg-slate-900 border border-cyan-500/40 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none"
+            >
+              <div class="w-1.5 h-1.5 rounded-full bg-slate-600"></div>
+              <div
+                id="sim-knob-left"
+                class="absolute w-7 h-7 rounded-full bg-cyan-500/30 border-2 border-cyan-400 pointer-events-none"
+              ></div>
+            </div>
+            <span class="text-[10px] font-mono text-cyan-400 mt-1">Primary Stick</span>
+          </div>
+
+          <!-- Right Virtual Stick Pad -->
+          <div class="flex flex-col items-center bg-slate-950/80 p-2 rounded-xl border border-slate-800">
+            <div
+              id="sim-stick-right"
+              class="relative w-20 h-20 rounded-full bg-slate-900 border border-amber-500/40 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none"
+            >
+              <div class="w-1.5 h-1.5 rounded-full bg-slate-600"></div>
+              <div
+                id="sim-knob-right"
+                class="absolute w-7 h-7 rounded-full bg-amber-500/30 border-2 border-amber-400 pointer-events-none"
+              ></div>
+            </div>
+            <span class="text-[10px] font-mono text-amber-400 mt-1">Secondary Stick</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Telemetry Footer -->
+      <div class="bg-slate-950 rounded-xl p-2.5 border border-slate-800/90 font-mono text-[11px] space-y-1">
+        <div class="flex justify-between">
+          <span class="text-slate-400">Primary Anchor:</span>
+          <span id="telemetry-primary" class="text-cyan-400">0, 0</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-slate-400">Active Cursor:</span>
+          <span id="telemetry-secondary" class="text-amber-400">0, 0</span>
+        </div>
+        <div class="flex justify-between items-center pt-1 border-t border-slate-800/80">
+          <span class="text-slate-400">Triggers:</span>
+          <div class="flex gap-2">
+            <span id="badge-lt" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">LT (RMB)</span>
+            <span id="badge-rt" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">RT (LMB)</span>
+          </div>
+        </div>
+        <!-- Raw Gamepad Diagnostics & Permissions-Policy Fallback -->
+        <div class="pt-1.5 mt-1 border-t border-slate-800/80 space-y-1">
+          <div class="flex justify-between">
+            <span class="text-slate-400">Raw Axes:</span>
+            <span id="telemetry-raw-axes" class="text-slate-300 truncate max-w-[190px]">none</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-slate-400">Active Btns:</span>
+            <span id="telemetry-raw-btns" class="text-emerald-300 truncate max-w-[190px]">none</span>
+          </div>
+          <div id="iframe-policy-warning" class="hidden pt-1.5 space-y-1.5">
+            <p class="text-[10px] text-rose-300 leading-snug">
+              Browser iframe Permissions-Policy blocked Gamepad API. Download and open locally for full controller access:
+            </p>
+            <button
+              id="download-standalone-btn"
+              type="button"
+              class="w-full py-1.5 px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-[11px] font-semibold text-rose-200 transition"
+            >
+              Download Standalone HTML
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ===================================================================== -->
+  <!-- 4. SCROLLABLE INTERACTIVE PLAYGROUND (Buttons, Edge Targets, Content) -->
+  <!-- ===================================================================== -->
+  <main
+    id="scroll-workspace"
+    class="w-full h-full overflow-y-auto overflow-x-hidden relative scroll-auto"
+  >
+    <!-- Edge-of-Screen Widescreen Reach Targets (Fixed Left & Right Strips) -->
+    <div class="fixed left-2 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-3">
+      <button
+        type="button"
+        data-target-name="Far-Left Edge Target A"
+        class="target-btn w-12 h-24 rounded-xl bg-slate-900/90 border border-cyan-500/40 hover:border-cyan-400 text-[10px] font-mono text-cyan-300 flex flex-col items-center justify-center p-1 shadow-lg transition"
+      >
+        <span>LEFT</span>
+        <span class="text-xs font-bold mt-1">EDGE</span>
+      </button>
+      <button
+        type="button"
+        data-target-name="Far-Left Edge Target B"
+        class="target-btn w-12 h-24 rounded-xl bg-slate-900/90 border border-amber-500/40 hover:border-amber-400 text-[10px] font-mono text-amber-300 flex flex-col items-center justify-center p-1 shadow-lg transition"
+      >
+        <span>REACH</span>
+        <span class="text-xs font-bold mt-1">TEST</span>
+      </button>
+    </div>
+
+    <div class="fixed right-4 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-3">
+      <button
+        type="button"
+        data-target-name="Far-Right Edge Target A"
+        class="target-btn w-12 h-24 rounded-xl bg-slate-900/90 border border-cyan-500/40 hover:border-cyan-400 text-[10px] font-mono text-cyan-300 flex flex-col items-center justify-center p-1 shadow-lg transition"
+      >
+        <span>RIGHT</span>
+        <span class="text-xs font-bold mt-1">EDGE</span>
+      </button>
+      <button
+        type="button"
+        data-target-name="Far-Right Edge Target B"
+        class="target-btn w-12 h-24 rounded-xl bg-slate-900/90 border border-amber-500/40 hover:border-amber-400 text-[10px] font-mono text-amber-300 flex flex-col items-center justify-center p-1 shadow-lg transition"
+      >
+        <span>REACH</span>
+        <span class="text-xs font-bold mt-1">TEST</span>
+      </button>
+    </div>
+
+    <!-- Centered Playground Content Container -->
+    <div class="max-w-4xl mx-auto px-16 sm:px-20 pt-8 pb-32 space-y-10">
+
+      <!-- Top Scoreboard & Action Log Banner -->
+      <header class="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div>
+          <span class="inline-block px-2.5 py-0.5 text-[11px] font-mono font-semibold uppercase tracking-wider bg-sky-500/10 text-sky-400 border border-sky-500/30 rounded-full mb-2">
+            Prototype Sandbox
+          </span>
+          <h2 class="text-2xl font-bold text-white">Coarse + Fine Stick Navigation Test</h2>
+          <p class="text-sm text-slate-400 mt-1">
+            Aim near a target with the <span class="text-cyan-400 font-medium">Primary Stick</span>, fine-tune with the <span class="text-amber-400 font-medium">Secondary Stick</span>, and pull <span class="text-emerald-400 font-medium">RT</span> to click or <span class="text-purple-400 font-medium">LT</span> for context menu.
+          </p>
+        </div>
+
+        <div class="flex items-center gap-3 shrink-0">
+          <div class="bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-center">
+            <div class="text-[10px] font-mono uppercase text-slate-400">Clicks Hit</div>
+            <div id="score-counter" class="text-2xl font-bold font-mono text-emerald-400">0</div>
+          </div>
+          <button
+            id="reset-score-btn"
+            type="button"
+            data-target-name="Reset Counter Button"
+            class="target-btn px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
+          >
+            Reset
+          </button>
+        </div>
+      </header>
+
+      <!-- Live Action Feed -->
+      <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl px-4 py-3 flex items-center justify-between text-xs font-mono">
+        <span class="text-slate-400">Last Event:</span>
+        <span id="last-action-log" class="text-sky-300">Waiting for trigger input (RT = LMB / Drag, LT = RMB)...</span>
+      </div>
+
+      <!-- Section 1: Slider Dragging & Precision Scrubbing Test -->
+      <section class="bg-slate-900/80 border border-sky-500/30 rounded-2xl p-6 space-y-5 shadow-xl">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <span class="inline-block px-2 py-0.5 text-[10px] font-mono uppercase tracking-wider bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 rounded mb-1">
+              New in V2
+            </span>
+            <h3 class="text-lg font-semibold text-white">1. Center-Screen Slider Dragging Test</h3>
+            <p class="text-xs text-slate-400">
+              Hover over a slider thumb, hold <span class="text-emerald-400 font-mono font-semibold">RT</span>, and steer with either or both sticks to scrub smoothly.
+            </p>
+          </div>
+          <div class="bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-right shrink-0">
+            <div class="text-[10px] font-mono uppercase text-slate-400">Precision Challenge</div>
+            <div class="text-xs font-mono text-amber-300">
+              Target: <span id="slider-challenge-target" class="font-bold text-white">73%</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 pt-1">
+          <!-- Continuous Precision Slider -->
+          <div class="p-4 rounded-xl bg-slate-950/90 border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between">
+              <label for="playground-continuous-slider" class="text-sm font-semibold text-cyan-300">
+                Continuous Precision Slider (0–100%)
+              </label>
+              <span id="playground-continuous-val" class="text-base font-mono font-bold text-white bg-slate-900 px-2.5 py-0.5 rounded-lg border border-slate-700">
+                50%
+              </span>
+            </div>
+            <div class="relative pt-2 pb-1">
+              <input
+                id="playground-continuous-slider"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value="50"
+                data-target-name="Continuous Precision Slider"
+                class="w-full h-3 bg-slate-800 rounded-lg cursor-pointer"
+              />
+              <!-- Visual Tick Marks -->
+              <div class="flex justify-between text-[10px] font-mono text-slate-500 mt-1.5 px-0.5">
+                <span>0%</span>
+                <span>25%</span>
+                <span>50%</span>
+                <span>75%</span>
+                <span>100%</span>
+              </div>
+            </div>
+            <div class="flex items-center justify-between text-xs">
+              <span id="slider-challenge-feedback" class="text-slate-400">
+                Drag to <strong class="text-amber-300">73%</strong> and release RT to score +3!
+              </span>
+              <button
+                id="new-slider-target-btn"
+                type="button"
+                data-target-name="New Slider Challenge Target"
+                class="target-btn px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-mono text-sky-300 transition"
+              >
+                New Target
+              </button>
+            </div>
+          </div>
+
+          <!-- Stepped Discrete Detent Slider -->
+          <div class="p-4 rounded-xl bg-slate-950/90 border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between">
+              <label for="playground-stepped-slider" class="text-sm font-semibold text-amber-300">
+                Stepped Detent Slider (10 Steps)
+              </label>
+              <span id="playground-stepped-val" class="text-base font-mono font-bold text-amber-300 bg-slate-900 px-2.5 py-0.5 rounded-lg border border-slate-700">
+                Step 5 / 10
+              </span>
+            </div>
+            <div class="relative pt-2 pb-1">
+              <input
+                id="playground-stepped-slider"
+                type="range"
+                min="1"
+                max="10"
+                step="1"
+                value="5"
+                data-target-name="Stepped Detent Slider"
+                class="w-full h-3 bg-slate-800 rounded-lg cursor-pointer"
+              />
+              <div class="flex justify-between text-[10px] font-mono text-slate-500 mt-1.5 px-1">
+                <span>1</span>
+                <span>2</span>
+                <span>3</span>
+                <span>4</span>
+                <span>5</span>
+                <span>6</span>
+                <span>7</span>
+                <span>8</span>
+                <span>9</span>
+                <span>10</span>
+              </div>
+            </div>
+            <p class="text-xs text-slate-400">
+              Tests coarse-to-fine snapping across discrete UI detents (e.g., volume or brightness bars).
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Macro & Micro Target Grid -->
+      <section class="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 space-y-5">
+        <div class="flex items-center justify-between">
+          <div>
+            <h3 class="text-lg font-semibold text-white">2. Macro vs. Micro Target Practice</h3>
+            <p class="text-xs text-slate-400">Test large buttons (single-stick reachable) vs. dense micro buttons (dual-stick precision).</p>
+          </div>
+        </div>
+
+        <!-- Large Macro Buttons -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <button type="button" data-target-name="Macro Pad Alpha" class="target-btn h-20 rounded-xl bg-indigo-950/60 hover:bg-indigo-900/60 border border-indigo-500/40 text-indigo-200 font-semibold text-sm transition flex flex-col items-center justify-center gap-1">
+            <span>Alpha</span>
+            <span class="text-[10px] font-mono text-indigo-400">Macro Target</span>
+          </button>
+          <button type="button" data-target-name="Macro Pad Bravo" class="target-btn h-20 rounded-xl bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-500/40 text-cyan-200 font-semibold text-sm transition flex flex-col items-center justify-center gap-1">
+            <span>Bravo</span>
+            <span class="text-[10px] font-mono text-cyan-400">Macro Target</span>
+          </button>
+          <button type="button" data-target-name="Macro Pad Charlie" class="target-btn h-20 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-500/40 text-emerald-200 font-semibold text-sm transition flex flex-col items-center justify-center gap-1">
+            <span>Charlie</span>
+            <span class="text-[10px] font-mono text-emerald-400">Macro Target</span>
+          </button>
+          <button type="button" data-target-name="Macro Pad Delta" class="target-btn h-20 rounded-xl bg-amber-950/60 hover:bg-amber-900/60 border border-amber-500/40 text-amber-200 font-semibold text-sm transition flex flex-col items-center justify-center gap-1">
+            <span>Delta</span>
+            <span class="text-[10px] font-mono text-amber-400">Macro Target</span>
+          </button>
+        </div>
+
+        <!-- Dense Precision Micro-Targets -->
+        <div class="pt-3 border-t border-slate-800/80">
+          <div class="text-xs font-medium text-slate-300 mb-3">
+            High-Density Precision Matrix (Use Primary Stick to anchor nearby, Secondary Stick to snipe):
+          </div>
+          <div id="micro-target-grid" class="grid grid-cols-6 sm:grid-cols-10 gap-2">
+            <!-- Populated by JS with 30 small precision buttons -->
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Interactive Toggle Switches & Checkboxes -->
+      <section class="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 space-y-4">
+        <h3 class="text-lg font-semibold text-white">3. Desktop UI Controls &amp; Right-Click (LT) Testing</h3>
+        <p class="text-xs text-slate-400">
+          Try hovering over any card below and pulling <span class="text-purple-400 font-mono">LT</span> to open the custom context menu, then select an option with <span class="text-emerald-400 font-mono">RT</span>.
+        </p>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div data-target-name="System Audio Card" class="context-card p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3 transition">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-semibold text-slate-200">Desktop Audio</span>
+              <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400">LT Menu</span>
+            </div>
+            <p class="text-xs text-slate-400">Simulates clicking small desktop system tray toggles.</p>
+            <button type="button" data-target-name="Mute Toggle Button" class="target-btn w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-sky-300 border border-slate-700 transition">
+              Toggle Output
+            </button>
+          </div>
+
+          <div data-target-name="Steam Overlay Card" class="context-card p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3 transition">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-semibold text-slate-200">Steam Deck Mode</span>
+              <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400">LT Menu</span>
+            </div>
+            <p class="text-xs text-slate-400">Test holding both sticks steady while pulling RT.</p>
+            <button type="button" data-target-name="Performance Overlay Button" class="target-btn w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-amber-300 border border-slate-700 transition">
+              Cycle FPS Limit
+            </button>
+          </div>
+
+          <div data-target-name="Window Snap Card" class="context-card p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3 transition">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-semibold text-slate-200">Window Manager</span>
+              <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400">LT Menu</span>
+            </div>
+            <p class="text-xs text-slate-400">Practice fine horizontal adjustments near edges.</p>
+            <button type="button" data-target-name="Snap Left Button" class="target-btn w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-emerald-300 border border-slate-700 transition">
+              Snap Window
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 4: Scrollable Long-Form Content for D-Pad Up/Down Testing -->
+      <section class="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 space-y-6">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-4">
+          <div>
+            <h3 class="text-lg font-semibold text-white">4. D-Pad Scroll &amp; Deep Page Targets</h3>
+            <p class="text-xs text-slate-400">Use <span class="text-sky-400 font-mono">D-Pad Down</span> to scroll through these modules and click the targets at the bottom.</p>
+          </div>
+          <span class="text-xs font-mono text-slate-500">Scrollable Region</span>
+        </div>
+
+        <div class="space-y-4 text-sm text-slate-300 leading-relaxed">
+          <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+            <h4 class="font-semibold text-cyan-300 mb-1">Why Dual-Circle Mapping Works</h4>
+            <p class="text-slate-400 text-xs leading-relaxed">
+              Traditional joystick-to-mouse emulation uses velocity (rate control): pushing the stick moves the cursor at a speed proportional to deflection. That makes fast leaps across a 1440p or 4K desktop feel sluggish, while slowing down to hit a 16px browser close button feels twitchy. By mapping the Primary Stick to an absolute screen-centered circle and anchoring a Secondary Stick circle directly onto that coordinate, your brain gets instant spatial muscle memory plus a dedicated micro-vernier scale.
+            </p>
+          </div>
+
+          <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+            <h4 class="font-semibold text-amber-300 mb-1">Solving the Widescreen Aspect Ratio Gap</h4>
+            <p class="text-slate-400 text-xs leading-relaxed">
+              Because the Primary Stick circle uses 100% of the screen's vertical height as its diameter, pushing straight up or down reaches the exact top and bottom edges of your monitor without clipping. On a 16:9 or 21:9 widescreen display, the left and right edges extend beyond the primary circle—which is where the Secondary Stick radius steps in to bridge the remaining horizontal margin with high precision.
+            </p>
+          </div>
+
+          <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+            <h4 class="font-semibold text-emerald-300 mb-1">Next Step: Native Desktop Build</h4>
+            <p class="text-slate-400 text-xs leading-relaxed">
+              Once we dial in the ideal default radii, deadzones, and response curves in this web prototype, we can port this exact math into a lightweight cross-platform desktop app (e.g., Rust with <code class="text-slate-200">gilrs</code> + <code class="text-slate-200">enigo</code>, or Python) that renders a transparent click-through overlay on Windows and SteamOS/Linux while driving the real OS pointer.
+            </p>
+          </div>
+        </div>
+
+        <!-- Bottom-of-Page Checkpoints -->
+        <div class="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <button type="button" data-target-name="Deep Scroll Checkpoint 1" class="target-btn px-5 py-3 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/50 text-sky-300 text-xs font-semibold transition">
+            Checkpoint Alpha (RT Click)
+          </button>
+          <button type="button" data-target-name="Deep Scroll Checkpoint 2" class="target-btn px-5 py-3 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/50 text-amber-300 text-xs font-semibold transition">
+            Checkpoint Beta (RT Click)
+          </button>
+          <button
+            id="scroll-top-btn"
+            type="button"
+            data-target-name="Scroll Back To Top"
+            class="target-btn px-5 py-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-300 text-xs font-semibold transition"
+          >
+            Back to Top ↑
+          </button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    /**
+     * =========================================================================
+     * DUAL-STICK VIRTUAL CURSOR ENGINE
+     * =========================================================================
+     * Architecture:
+     * 1. Reads raw axes & buttons from HTML5 Gamepad API (or mouse-dragged virtual pads).
+     * 2. Applies radial deadzone normalization so stick release cleanly snaps to (0, 0).
+     * 3. Computes Primary Virtual Cursor position inside a screen-centered circle
+     *    whose radius defaults to 50% of viewport height (diameter = 100% height).
+     * 4. Computes Secondary Virtual Cursor position inside a smaller circle whose
+     *    center is ALWAYS anchored to the Primary Virtual Cursor's live coordinates.
+     * 5. Renders SVG guide rings & reticles, performs hit-testing via document.elementFromPoint(),
+     *    and dispatches synthetic hover, LMB (RT), RMB (LT), and D-Pad scroll events.
+     */
+
+    // --- DOM References ---
+    const overlaySvg = document.getElementById('cursor-overlay');
+    const primaryBoundaryRing = document.getElementById('primary-boundary-ring');
+    const secondaryBoundaryRing = document.getElementById('secondary-boundary-ring');
+    const vecCenterToPrimary = document.getElementById('vec-center-to-primary');
+    const vecPrimaryToSecondary = document.getElementById('vec-primary-to-secondary');
+    const primaryDotOuter = document.getElementById('primary-dot-outer');
+    const primaryDotInner = document.getElementById('primary-dot-inner');
+    const secondaryCursorGroup = document.getElementById('secondary-cursor-group');
+    const secondaryRing = document.getElementById('secondary-ring');
+    const secCrossH = document.getElementById('sec-cross-h');
+    const secCrossV = document.getElementById('sec-cross-v');
+    const secondaryArrow = document.getElementById('secondary-arrow');
+    const clickRipple = document.getElementById('click-ripple');
+    const centerH = document.getElementById('center-h');
+    const centerV = document.getElementById('center-v');
+    const centerDot = document.getElementById('center-dot');
+
+    const scrollWorkspace = document.getElementById('scroll-workspace');
+    const contextMenu = document.getElementById('virtual-context-menu');
+    const ctxTargetLabel = document.getElementById('ctx-target-label');
+
+    // HUD & Controls
+    const gamepadStatusDot = document.getElementById('gamepad-status-dot');
+    const gamepadStatusText = document.getElementById('gamepad-status-text');
+    const primaryRadiusSlider = document.getElementById('primary-radius-slider');
+    const primaryRadiusVal = document.getElementById('primary-radius-val');
+    const secondaryRadiusSlider = document.getElementById('secondary-radius-slider');
+    const secondaryRadiusVal = document.getElementById('secondary-radius-val');
+    const deadzoneSlider = document.getElementById('deadzone-slider');
+    const deadzoneVal = document.getElementById('deadzone-val');
+    const scrollSpeedSlider = document.getElementById('scroll-speed-slider');
+    const scrollSpeedVal = document.getElementById('scroll-speed-val');
+    const swapSticksCheckbox = document.getElementById('swap-sticks-checkbox');
+    const showRingsCheckbox = document.getElementById('show-rings-checkbox');
+    const legendPrimaryStick = document.getElementById('legend-primary-stick');
+    const legendSecondaryStick = document.getElementById('legend-secondary-stick');
+
+    const telemetryPrimary = document.getElementById('telemetry-primary');
+    const telemetrySecondary = document.getElementById('telemetry-secondary');
+    const telemetryRawAxes = document.getElementById('telemetry-raw-axes');
+    const telemetryRawBtns = document.getElementById('telemetry-raw-btns');
+    const iframePolicyWarning = document.getElementById('iframe-policy-warning');
+    const downloadStandaloneBtn = document.getElementById('download-standalone-btn');
+    const badgeLt = document.getElementById('badge-lt');
+    const badgeRt = document.getElementById('badge-rt');
+    const scoreCounter = document.getElementById('score-counter');
+    const lastActionLog = document.getElementById('last-action-log');
+
+    const hudBody = document.getElementById('hud-body');
+    const toggleHudBtn = document.getElementById('toggle-hud-btn');
+    let hudMinimized = false;
+
+    // --- State ---
+    const config = {
+      primaryScalePct: 100, // 100% means diameter = viewport height (radius = viewportHeight / 2)
+      secondaryRadiusPx: 180,
+      deadzone: 0.08,
+      scrollSpeed: 14,
+      swapSticks: false,
+      showRings: true,
+    };
+
+    const state = {
+      score: 0,
+      primaryX: window.innerWidth / 2,
+      primaryY: window.innerHeight / 2,
+      secondaryX: window.innerWidth / 2,
+      secondaryY: window.innerHeight / 2,
+      rtPressed: false,
+      ltPressed: false,
+      hoveredElement: null,
+      contextTargetElement: null,
+      // Active range slider being dragged while RT is held
+      activeDraggedSlider: null,
+      // Gamepad HUD Menu Navigation Mode (toggled via Y button)
+      hudNavMode: false,
+      hudNavIndex: 0,
+      prevButtons: {},
+      dpadRepeatTimer: 0,
+      // Challenge slider target
+      sliderChallengeGoal: 73,
+      sliderChallengeCompleted: false,
+      // Simulated stick values from on-screen drag pads (range -1..1)
+      simLeft: { x: 0, y: 0 },
+      simRight: { x: 0, y: 0 },
+      // Diagnostics
+      gamepadApiBlocked: false,
+      connectedPadId: null,
+    };
+
+    // --- Core Helper Functions (Restored & Enhanced) ---
+    function logAction(message) {
+      if (lastActionLog) {
+        lastActionLog.textContent = message;
+      }
+    }
+
+    function incrementScore(amount = 1) {
+      state.score += amount;
+      if (scoreCounter) {
+        scoreCounter.textContent = state.score;
+      }
+    }
+
+    function triggerCursorPulse(color = '#34d399') {
+      if (!clickRipple) return;
+      clickRipple.setAttribute('stroke', color);
+      clickRipple.setAttribute('r', '10');
+      clickRipple.setAttribute('opacity', '0.95');
+      let frame = 0;
+      function animatePulse() {
+        frame++;
+        const r = 10 + frame * 2.2;
+        const op = Math.max(0, 0.95 - frame * 0.08);
+        clickRipple.setAttribute('r', r.toFixed(1));
+        clickRipple.setAttribute('opacity', op.toFixed(2));
+        if (op > 0) {
+          requestAnimationFrame(animatePulse);
+        }
+      }
+      requestAnimationFrame(animatePulse);
+    }
+
+    /**
+     * Radial deadzone normalization so sticks cleanly rest at (0, 0)
+     * and smoothly scale from 0.0 to 1.0 outside the deadzone.
+     */
+    function processStickAxes(rawX, rawY, deadzone) {
+      const mag = Math.hypot(rawX, rawY);
+      if (mag <= deadzone) {
+        return { x: 0, y: 0 };
+      }
+      const clampedMag = Math.min(1, mag);
+      const normalizedMag = (clampedMag - deadzone) / (1 - deadzone);
+      const scale = normalizedMag / mag;
+      return {
+        x: rawX * scale,
+        y: rawY * scale,
+      };
+    }
+
+    function updateSliderLabels() {
+      const vh = window.innerHeight;
+      const primaryPx = Math.round((vh / 2) * (config.primaryScalePct / 100));
+      primaryRadiusVal.textContent = `${config.primaryScalePct}% of Height (${primaryPx}px)`;
+      secondaryRadiusVal.textContent = `${config.secondaryRadiusPx} px`;
+      deadzoneVal.textContent = Number(config.deadzone).toFixed(2);
+      scrollSpeedVal.textContent = `${config.scrollSpeed} px`;
+    }
+
+    function openVirtualContextMenu(x, y, targetEl) {
+      state.contextTargetElement = targetEl;
+      const name = targetEl?.dataset?.targetName || targetEl?.tagName || 'Workspace';
+      ctxTargetLabel.textContent = `Target: ${name}`;
+      contextMenu.classList.remove('hidden');
+
+      const menuW = 224;
+      const menuH = 150;
+      const clampedX = Math.max(8, Math.min(window.innerWidth - menuW - 8, x));
+      const clampedY = Math.max(8, Math.min(window.innerHeight - menuH - 8, y));
+      contextMenu.style.left = `${clampedX}px`;
+      contextMenu.style.top = `${clampedY}px`;
+      logAction(`RMB (LT) -> Opened context menu on "${name}"`);
+    }
+
+    // Context menu action handlers
+    contextMenu.querySelectorAll('[data-ctx-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const action = btn.dataset.ctxAction;
+        if (action === 'highlight' && state.contextTargetElement) {
+          state.contextTargetElement.classList.toggle('ring-2');
+          state.contextTargetElement.classList.toggle('ring-amber-400');
+          logAction('Context Menu -> Toggled Neon Highlight');
+        } else if (action === 'boost') {
+          incrementScore(5);
+          logAction('Context Menu -> Added +5 Bonus Score!');
+        }
+        contextMenu.classList.add('hidden');
+      });
+    });
+
+    // Playground target button click listeners
+    document.querySelectorAll('.target-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.id === 'reset-score-btn') {
+          state.score = 0;
+          scoreCounter.textContent = '0';
+          logAction('Score counter reset to 0');
+          return;
+        }
+        if (btn.id === 'scroll-top-btn') {
+          scrollWorkspace.scrollTo({ top: 0, behavior: 'smooth' });
+          logAction('Scrolled back to top');
+          return;
+        }
+        if (btn.id === 'new-slider-target-btn') {
+          return;
+        }
+        incrementScore(1);
+        const name = btn.dataset.targetName || btn.textContent.trim();
+        logAction(`LMB (RT) -> Hit "${name}" (+1)`);
+      });
+    });
+
+    // Populate 30 precision micro-targets
+    const microTargetGrid = document.getElementById('micro-target-grid');
+    if (microTargetGrid && microTargetGrid.children.length === 0) {
+      for (let i = 1; i <= 30; i++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.targetName = `Micro Node #${i}`;
+        b.textContent = i.toString().padStart(2, '0');
+        b.className =
+          'target-btn h-8 rounded-lg bg-slate-950 hover:bg-sky-950 border border-slate-800 hover:border-sky-400 text-[11px] font-mono text-slate-300 transition flex items-center justify-center';
+        b.addEventListener('click', () => {
+          incrementScore(1);
+          logAction(`LMB (RT) -> Sniped Micro Node #${i} (+1)`);
+        });
+        microTargetGrid.appendChild(b);
+      }
+    }
+
+    // HUD Controls & Listeners
+    toggleHudBtn.addEventListener('click', () => {
+      hudMinimized = !hudMinimized;
+      hudBody.classList.toggle('hidden', hudMinimized);
+      toggleHudBtn.textContent = hudMinimized ? 'Expand' : 'Minimize';
+    });
+
+    primaryRadiusSlider.addEventListener('input', () => {
+      config.primaryScalePct = Number(primaryRadiusSlider.value);
+      updateSliderLabels();
+    });
+
+    secondaryRadiusSlider.addEventListener('input', () => {
+      config.secondaryRadiusPx = Number(secondaryRadiusSlider.value);
+      updateSliderLabels();
+    });
+
+    deadzoneSlider.addEventListener('input', () => {
+      config.deadzone = Number(deadzoneSlider.value);
+      updateSliderLabels();
+    });
+
+    scrollSpeedSlider.addEventListener('input', () => {
+      config.scrollSpeed = Number(scrollSpeedSlider.value);
+      updateSliderLabels();
+    });
+
+    swapSticksCheckbox.addEventListener('change', () => {
+      config.swapSticks = swapSticksCheckbox.checked;
+      legendPrimaryStick.textContent = config.swapSticks ? 'R-Stick:' : 'L-Stick:';
+      legendSecondaryStick.textContent = config.swapSticks ? 'L-Stick:' : 'R-Stick:';
+    });
+
+    showRingsCheckbox.addEventListener('change', () => {
+      config.showRings = showRingsCheckbox.checked;
+      const vis = config.showRings ? 'visible' : 'hidden';
+      primaryBoundaryRing.style.visibility = vis;
+      secondaryBoundaryRing.style.visibility = vis;
+      vecCenterToPrimary.style.visibility = vis;
+      vecPrimaryToSecondary.style.visibility = vis;
+    });
+
+    // Standalone HTML Downloader (bypasses sandboxed iframe Permissions-Policy)
+    downloadStandaloneBtn.addEventListener('click', () => {
+      const fullHtml = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+      const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'dual_stick_cursor_prototype.html';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      logAction('Downloaded standalone HTML — open it directly in your browser for full Gamepad API access!');
+    });
+
+    // Mouse-dragged Virtual Stick Simulator Pads
+    function bindSimStick(padId, knobId, simTarget) {
+      const pad = document.getElementById(padId);
+      const knob = document.getElementById(knobId);
+      if (!pad || !knob) return;
+      let dragging = false;
+
+      function updateFromPointer(clientX, clientY) {
+        const rect = pad.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const maxR = rect.width / 2 - 12;
+        let dx = clientX - cx;
+        let dy = clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) {
+          dx = (dx / dist) * maxR;
+          dy = (dy / dist) * maxR;
+        }
+        knob.style.transform = `translate(${dx}px, ${dy}px)`;
+        simTarget.x = dx / maxR;
+        simTarget.y = dy / maxR;
+      }
+
+      function resetStick() {
+        dragging = false;
+        knob.style.transform = 'translate(0px, 0px)';
+        simTarget.x = 0;
+        simTarget.y = 0;
+      }
+
+      pad.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        pad.setPointerCapture(e.pointerId);
+        updateFromPointer(e.clientX, e.clientY);
+      });
+      pad.addEventListener('pointermove', (e) => {
+        if (dragging) updateFromPointer(e.clientX, e.clientY);
+      });
+      pad.addEventListener('pointerup', resetStick);
+      pad.addEventListener('pointercancel', resetStick);
+    }
+
+    bindSimStick('sim-stick-left', 'sim-knob-left', state.simLeft);
+    bindSimStick('sim-stick-right', 'sim-knob-right', state.simRight);
+    updateSliderLabels();
+    window.addEventListener('resize', updateSliderLabels);
+
+    // Listen for gamepadconnect / disconnect events as a secondary trigger
+    window.addEventListener('gamepadconnected', (e) => {
+      gamepadStatusDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+      gamepadStatusText.textContent = e.gamepad.id;
+      logAction(`Controller connected: ${e.gamepad.id}`);
+    });
+
+    window.addEventListener('gamepaddisconnected', () => {
+      state.connectedPadId = null;
+      gamepadStatusDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse';
+      gamepadStatusText.textContent = 'Controller disconnected — press a button...';
+    });
+
+    // --- HUD Gamepad Navigation Setup (Y = Toggle, D-Pad = Select/Adjust, A = Click) ---
+    const hudNavItems = Array.from(document.querySelectorAll('[data-hud-nav="true"]'));
+    const hudNavStatus = document.getElementById('hud-nav-status');
+
+    function updateHudFocusVisuals() {
+      hudNavItems.forEach((el, idx) => {
+        if (state.hudNavMode && idx === state.hudNavIndex) {
+          el.classList.add('hud-gamepad-focus');
+          el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        } else {
+          el.classList.remove('hud-gamepad-focus');
+        }
+      });
+      hudNavStatus.textContent = state.hudNavMode
+        ? 'ACTIVE (D-Pad: Nav/Slide, A: Toggle)'
+        : 'Toggle HUD D-Pad Nav';
+      hudNavStatus.className = state.hudNavMode
+        ? 'text-pink-300 font-bold'
+        : 'text-slate-300';
+    }
+
+    function toggleHudNavMode() {
+      state.hudNavMode = !state.hudNavMode;
+      if (state.hudNavMode && hudMinimized) {
+        hudMinimized = false;
+        hudBody.classList.remove('hidden');
+        toggleHudBtn.textContent = 'Minimize';
+      }
+      updateHudFocusVisuals();
+      logAction(
+        state.hudNavMode
+          ? 'HUD D-Pad Navigation ON (Use D-Pad Up/Down to select, Left/Right to slide)'
+          : 'HUD D-Pad Navigation OFF (D-Pad scrolls page)'
+      );
+    }
+
+    function adjustFocusedHudItem(dir) {
+      const item = hudNavItems[state.hudNavIndex];
+      if (!item) return;
+      const type = item.dataset.hudType;
+
+      if (type === 'slider') {
+        const input = document.getElementById(item.dataset.targetInput);
+        if (!input) return;
+        const step = Number(input.step || 1);
+        const min = Number(input.min || 0);
+        const max = Number(input.max || 100);
+        // Use slightly larger step for wide ranges like 30..500
+        const delta = max - min > 100 ? step * 5 : step;
+        const nextVal = Math.max(min, Math.min(max, Number(input.value) + dir * delta));
+        input.value = Number(nextVal.toFixed(2));
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      } else if (type === 'checkbox') {
+        const input = document.getElementById(item.dataset.targetInput);
+        if (input) {
+          input.checked = !input.checked;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } else if (type === 'button') {
+        item.click();
+      }
+    }
+
+    // --- Corner Reach Preset Buttons ---
+    document.getElementById('preset-corner-reach-btn').addEventListener('click', () => {
+      // Compute exact combined radius needed to reach screen corners from screen center:
+      // Corner distance = hypot(W/2, H/2). With Primary at ~123% of H/2, Secondary covers the rest.
+      const halfW = window.innerWidth / 2;
+      const halfH = window.innerHeight / 2;
+      const cornerDist = Math.hypot(halfW, halfH);
+
+      const targetPrimaryPct = 123;
+      const primaryPx = halfH * (targetPrimaryPct / 100);
+      const neededSecondaryPx = Math.min(500, Math.max(180, Math.ceil(cornerDist - primaryPx + 12)));
+
+      config.primaryScalePct = targetPrimaryPct;
+      config.secondaryRadiusPx = neededSecondaryPx;
+      primaryRadiusSlider.value = targetPrimaryPct;
+      secondaryRadiusSlider.value = neededSecondaryPx;
+      updateSliderLabels();
+      logAction(`Applied Full 4-Corner Reach Preset (${targetPrimaryPct}% Primary + ${neededSecondaryPx}px Secondary)`);
+    });
+
+    document.getElementById('preset-default-btn').addEventListener('click', () => {
+      config.primaryScalePct = 100;
+      config.secondaryRadiusPx = 180;
+      primaryRadiusSlider.value = 100;
+      secondaryRadiusSlider.value = 180;
+      updateSliderLabels();
+      logAction('Reset Region Radii to Default (100% Primary + 180px Secondary)');
+    });
+
+    // --- Center-Screen Playground Sliders ---
+    const continuousSlider = document.getElementById('playground-continuous-slider');
+    const continuousValLabel = document.getElementById('playground-continuous-val');
+    const sliderChallengeTargetLabel = document.getElementById('slider-challenge-target');
+    const sliderChallengeFeedback = document.getElementById('slider-challenge-feedback');
+    const steppedSlider = document.getElementById('playground-stepped-slider');
+    const steppedValLabel = document.getElementById('playground-stepped-val');
+
+    function setNewSliderChallenge() {
+      let next = Math.floor(Math.random() * 81) + 10; // 10..90
+      if (next === state.sliderChallengeGoal) next = (next + 17) % 90 + 5;
+      state.sliderChallengeGoal = next;
+      state.sliderChallengeCompleted = false;
+      sliderChallengeTargetLabel.textContent = `${next}%`;
+      sliderChallengeFeedback.innerHTML = `Drag to <strong class="text-amber-300">${next}%</strong> and release RT to score +3!`;
+    }
+
+    document.getElementById('new-slider-target-btn').addEventListener('click', () => {
+      setNewSliderChallenge();
+      logAction(`New Slider Precision Target: ${state.sliderChallengeGoal}%`);
+    });
+
+    continuousSlider.addEventListener('input', () => {
+      const val = Number(continuousSlider.value);
+      continuousValLabel.textContent = `${val}%`;
+      if (val === state.sliderChallengeGoal && !state.sliderChallengeCompleted) {
+        sliderChallengeFeedback.innerHTML = `<span class="text-emerald-400 font-semibold">Spot on (${val}%)! Release RT to lock in +3 pts!</span>`;
+      } else if (!state.sliderChallengeCompleted) {
+        const diff = val - state.sliderChallengeGoal;
+        const hint = diff > 0 ? `${diff}% too high` : `${Math.abs(diff)}% too low`;
+        sliderChallengeFeedback.innerHTML = `Target: <strong class="text-amber-300">${state.sliderChallengeGoal}%</strong> (${hint})`;
+      }
+    });
+
+    steppedSlider.addEventListener('input', () => {
+      steppedValLabel.textContent = `Step ${steppedSlider.value} / 10`;
+    });
+
+    // Helper to update any HTML range input from a screen X coordinate
+    function scrubRangeInputAtX(rangeEl, clientX) {
+      const rect = rangeEl.getBoundingClientRect();
+      // Account for ~8px thumb padding on each side so 0% and 100% are easily reachable
+      const pad = 8;
+      const usableWidth = Math.max(1, rect.width - pad * 2);
+      const ratio = Math.max(0, Math.min(1, (clientX - (rect.left + pad)) / usableWidth));
+      const min = Number(rangeEl.min || 0);
+      const max = Number(rangeEl.max || 100);
+      const step = Number(rangeEl.step || 1);
+      const raw = min + ratio * (max - min);
+      const snapped = Math.round(raw / step) * step;
+      const decimals = (step.toString().split('.')[1] || '').length;
+      const formatted = Number(snapped.toFixed(decimals));
+
+      if (Number(rangeEl.value) !== formatted) {
+        rangeEl.value = formatted;
+        rangeEl.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+    // --- Hit-Testing & Synthetic Pointer Dispatch ---
+    function updateVirtualHover(x, y) {
+      const el = document.elementFromPoint(x, y);
+      const interactive = el ? el.closest('button, input, label, .context-card') : null;
+
+      if (interactive !== state.hoveredElement) {
+        if (state.hoveredElement) {
+          state.hoveredElement.classList.remove('virtual-hover');
+        }
+        state.hoveredElement = interactive;
+        if (state.hoveredElement) {
+          state.hoveredElement.classList.add('virtual-hover');
+        }
+      }
+    }
+
+    function performVirtualLeftDown(x, y) {
+      triggerCursorPulse('#34d399');
+      const el = document.elementFromPoint(x, y);
+      if (!el) return;
+
+      // Close context menu if clicking outside it
+      if (!contextMenu.contains(el)) {
+        contextMenu.classList.add('hidden');
+      }
+
+      // If pressing down on a range slider, begin smooth continuous drag scrubbing
+      if (el.tagName === 'INPUT' && el.type === 'range') {
+        state.activeDraggedSlider = el;
+        el.classList.add('ring-2', 'ring-emerald-400');
+        scrubRangeInputAtX(el, x);
+        const name = el.dataset.targetName || el.id || 'Slider';
+        logAction(`LMB (RT Hold) -> Grabbed "${name}" (${el.value})`);
+        return;
+      }
+
+      // Dispatch full click sequence on standard buttons/labels/checkboxes
+      const clickable = el.closest('button, label, input') || el;
+      clickable.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x, clientY: y }));
+      clickable.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x, clientY: y }));
+      clickable.click();
+    }
+
+    function performVirtualLeftRelease() {
+      if (state.activeDraggedSlider) {
+        const slider = state.activeDraggedSlider;
+        slider.classList.remove('ring-2', 'ring-emerald-400');
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+
+        // Check if user nailed the continuous slider challenge!
+        if (
+          slider.id === 'playground-continuous-slider' &&
+          Number(slider.value) === state.sliderChallengeGoal &&
+          !state.sliderChallengeCompleted
+        ) {
+          state.sliderChallengeCompleted = true;
+          incrementScore(3);
+          sliderChallengeFeedback.innerHTML = `<span class="text-emerald-400 font-bold">Target ${state.sliderChallengeGoal}% Hit! +3 Bonus Points!</span>`;
+          logAction(`Slider Challenge Complete! Locked in ${slider.value}% (+3)`);
+        } else {
+          const name = slider.dataset.targetName || slider.id || 'Slider';
+          logAction(`LMB (RT Release) -> Set "${name}" to ${slider.value}`);
+        }
+        state.activeDraggedSlider = null;
+      }
+    }
+
+    function performVirtualRightClick(x, y) {
+      triggerCursorPulse('#c084fc');
+      const el = document.elementFromPoint(x, y);
+      const target = el ? (el.closest('[data-target-name]') || el) : null;
+      openVirtualContextMenu(x, y, target);
+    }
+
+    // --- Main 60fps Animation & Gamepad Polling Loop ---
+    function updateLoop() {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const centerX = vw / 2;
+      const centerY = vh / 2;
+
+      // Default stick values from on-screen mouse simulator pads
+      let rawPrimaryX = config.swapSticks ? state.simRight.x : state.simLeft.x;
+      let rawPrimaryY = config.swapSticks ? state.simRight.y : state.simLeft.y;
+      let rawSecondaryX = config.swapSticks ? state.simLeft.x : state.simRight.x;
+      let rawSecondaryY = config.swapSticks ? state.simLeft.y : state.simRight.y;
+
+      let ltValue = 0;
+      let rtValue = 0;
+      let dpadUp = false;
+      let dpadDown = false;
+      let dpadLeft = false;
+      let dpadRight = false;
+      let btnA = false;
+      let btnY = false;
+
+      // Poll connected physical gamepads robustly on every frame
+      let activePad = null;
+      try {
+        if (navigator.getGamepads) {
+          const pads = Array.from(navigator.getGamepads()).filter(Boolean);
+          activePad = pads[0] || null;
+        }
+      } catch (err) {
+        if (!state.gamepadApiBlocked) {
+          state.gamepadApiBlocked = true;
+          iframePolicyWarning.classList.remove('hidden');
+          gamepadStatusDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
+          gamepadStatusText.textContent = 'Blocked by iframe policy';
+        }
+      }
+
+      if (activePad) {
+        if (state.connectedPadId !== activePad.id) {
+          state.connectedPadId = activePad.id;
+          gamepadStatusDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+          gamepadStatusText.textContent = activePad.id;
+        }
+
+        const axes = activePad.axes || [];
+        const buttons = activePad.buttons || [];
+
+        // Update raw diagnostics telemetry
+        telemetryRawAxes.textContent = axes.length
+          ? axes.slice(0, 6).map((v) => v.toFixed(2)).join(', ')
+          : 'none';
+        const pressedIndices = [];
+        buttons.forEach((b, idx) => {
+          if (b && (b.pressed || b.value > 0.25)) pressedIndices.push(idx);
+        });
+        telemetryRawBtns.textContent = pressedIndices.length ? pressedIndices.join(', ') : 'none';
+
+        // Standard stick axes: [0, 1] = Left Stick, [2, 3] = Right Stick
+        const lx = axes[0] || 0;
+        const ly = axes[1] || 0;
+        const rx = axes[2] || 0;
+        const ry = axes[3] || 0;
+
+        rawPrimaryX = config.swapSticks ? rx : lx;
+        rawPrimaryY = config.swapSticks ? ry : ly;
+        rawSecondaryX = config.swapSticks ? lx : rx;
+        rawSecondaryY = config.swapSticks ? ly : ry;
+
+        // Triggers: standard buttons[6] (LT) & buttons[7] (RT), with fallback to axes[4]/[5]
+        ltValue = buttons[6] ? buttons[6].value : axes[4] > 0 ? axes[4] : 0;
+        rtValue = buttons[7] ? buttons[7].value : axes[5] > 0 ? axes[5] : 0;
+
+        // D-Pad: standard buttons[12..15], with fallback to Hat Switch axes[6]/[7] or axes[9]
+        dpadUp = Boolean(buttons[12]?.pressed) || (axes[7] !== undefined && axes[7] < -0.5);
+        dpadDown = Boolean(buttons[13]?.pressed) || (axes[7] !== undefined && axes[7] > 0.5);
+        dpadLeft = Boolean(buttons[14]?.pressed) || (axes[6] !== undefined && axes[6] < -0.5);
+        dpadRight = Boolean(buttons[15]?.pressed) || (axes[6] !== undefined && axes[6] > 0.5);
+
+        // Face buttons: A (buttons[0]) and Y (buttons[3])
+        btnA = Boolean(buttons[0]?.pressed);
+        btnY = Boolean(buttons[3]?.pressed);
+      }
+
+      // Edge-detected face button actions (Y toggles HUD nav, A activates focused HUD item)
+      if (btnY && !state.prevButtons.Y) {
+        toggleHudNavMode();
+      }
+      if (btnA && !state.prevButtons.A && state.hudNavMode) {
+        adjustFocusedHudItem(1);
+      }
+      state.prevButtons.Y = btnY;
+      state.prevButtons.A = btnA;
+
+      // D-Pad handling: either navigates/adjusts HUD controls or scrolls the workspace
+      if (dpadUp || dpadDown || dpadLeft || dpadRight) {
+        if (state.hudNavMode) {
+          if (state.dpadRepeatTimer <= 0) {
+            if (dpadUp) {
+              state.hudNavIndex = (state.hudNavIndex - 1 + hudNavItems.length) % hudNavItems.length;
+              updateHudFocusVisuals();
+            } else if (dpadDown) {
+              state.hudNavIndex = (state.hudNavIndex + 1) % hudNavItems.length;
+              updateHudFocusVisuals();
+            } else if (dpadLeft) {
+              adjustFocusedHudItem(-1);
+            } else if (dpadRight) {
+              adjustFocusedHudItem(1);
+            }
+            state.dpadRepeatTimer = 10; // ~160ms repeat cadence at 60fps
+          } else {
+            state.dpadRepeatTimer--;
+          }
+        } else {
+          if (dpadUp) scrollWorkspace.scrollBy({ top: -config.scrollSpeed, behavior: 'auto' });
+          if (dpadDown) scrollWorkspace.scrollBy({ top: config.scrollSpeed, behavior: 'auto' });
+        }
+      } else {
+        state.dpadRepeatTimer = 0;
+      }
+
+      // Apply radial deadzones to both sticks
+      const normPrimary = processStickAxes(rawPrimaryX, rawPrimaryY, config.deadzone);
+      const normSecondary = processStickAxes(rawSecondaryX, rawSecondaryY, config.deadzone);
+
+      // Compute Primary Virtual Cursor position (screen-centered circle)
+      const primaryRadiusPx = (vh / 2) * (config.primaryScalePct / 100);
+      state.primaryX = centerX + normPrimary.x * primaryRadiusPx;
+      state.primaryY = centerY + normPrimary.y * primaryRadiusPx;
+
+      // Compute Secondary Virtual Cursor position (anchored on Primary Virtual Cursor)
+      const rawSecX = state.primaryX + normSecondary.x * config.secondaryRadiusPx;
+      const rawSecY = state.primaryY + normSecondary.y * config.secondaryRadiusPx;
+
+      // Clamp active pointer inside viewport bounds so edges/corners remain clickable
+      state.secondaryX = Math.max(2, Math.min(vw - 2, rawSecX));
+      state.secondaryY = Math.max(2, Math.min(vh - 2, rawSecY));
+
+      // Trigger badges & LMB / RMB state transitions
+      const rtActive = rtValue > 0.45;
+      const ltActive = ltValue > 0.45;
+
+      badgeRt.className = rtActive
+        ? 'px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-300 border border-emerald-400/50'
+        : 'px-1.5 py-0.5 rounded bg-slate-800 text-slate-400';
+      badgeLt.className = ltActive
+        ? 'px-1.5 py-0.5 rounded bg-purple-500/30 text-purple-300 border border-purple-400/50'
+        : 'px-1.5 py-0.5 rounded bg-slate-800 text-slate-400';
+
+      if (rtActive && !state.rtPressed) {
+        performVirtualLeftDown(state.secondaryX, state.secondaryY);
+      } else if (!rtActive && state.rtPressed) {
+        performVirtualLeftRelease();
+      }
+      state.rtPressed = rtActive;
+
+      // Continuous slider scrubbing while RT is held down
+      if (state.rtPressed && state.activeDraggedSlider) {
+        scrubRangeInputAtX(state.activeDraggedSlider, state.secondaryX);
+      }
+
+      if (ltActive && !state.ltPressed) {
+        performVirtualRightClick(state.secondaryX, state.secondaryY);
+      }
+      state.ltPressed = ltActive;
+
+      // Hit-test interactive elements beneath the active pointer
+      updateVirtualHover(state.secondaryX, state.secondaryY);
+
+      // Update SVG Overlay Geometry
+      centerH.setAttribute('x1', centerX - 10);
+      centerH.setAttribute('y1', centerY);
+      centerH.setAttribute('x2', centerX + 10);
+      centerH.setAttribute('y2', centerY);
+      centerV.setAttribute('x1', centerX);
+      centerV.setAttribute('y1', centerY - 10);
+      centerV.setAttribute('x2', centerX);
+      centerV.setAttribute('y2', centerY + 10);
+      centerDot.setAttribute('cx', centerX);
+      centerDot.setAttribute('cy', centerY);
+
+      primaryBoundaryRing.setAttribute('cx', centerX);
+      primaryBoundaryRing.setAttribute('cy', centerY);
+      primaryBoundaryRing.setAttribute('r', primaryRadiusPx);
+
+      vecCenterToPrimary.setAttribute('x1', centerX);
+      vecCenterToPrimary.setAttribute('y1', centerY);
+      vecCenterToPrimary.setAttribute('x2', state.primaryX);
+      vecCenterToPrimary.setAttribute('y2', state.primaryY);
+
+      secondaryBoundaryRing.setAttribute('cx', state.primaryX);
+      secondaryBoundaryRing.setAttribute('cy', state.primaryY);
+      secondaryBoundaryRing.setAttribute('r', config.secondaryRadiusPx);
+
+      vecPrimaryToSecondary.setAttribute('x1', state.primaryX);
+      vecPrimaryToSecondary.setAttribute('y1', state.primaryY);
+      vecPrimaryToSecondary.setAttribute('x2', state.secondaryX);
+      vecPrimaryToSecondary.setAttribute('y2', state.secondaryY);
+
+      primaryDotOuter.setAttribute('cx', state.primaryX);
+      primaryDotOuter.setAttribute('cy', state.primaryY);
+      primaryDotInner.setAttribute('cx', state.primaryX);
+      primaryDotInner.setAttribute('cy', state.primaryY);
+
+      secondaryCursorGroup.setAttribute(
+        'transform',
+        `translate(${state.secondaryX.toFixed(1)}, ${state.secondaryY.toFixed(1)})`
+      );
+      secCrossH.setAttribute('x1', -15);
+      secCrossH.setAttribute('y1', 0);
+      secCrossH.setAttribute('x2', 15);
+      secCrossH.setAttribute('y2', 0);
+      secCrossV.setAttribute('x1', 0);
+      secCrossV.setAttribute('y1', -15);
+      secCrossV.setAttribute('x2', 0);
+      secCrossV.setAttribute('y2', 15);
+
+      // Telemetry coordinates
+      telemetryPrimary.textContent = `${Math.round(state.primaryX)}, ${Math.round(state.primaryY)}`;
+      telemetrySecondary.textContent = `${Math.round(state.secondaryX)}, ${Math.round(state.secondaryY)}`;
+
+      requestAnimationFrame(updateLoop);
+    }
+
+    // Start the animation & polling loop on window load
+    window.addEventListener('load', () => {
+      updateSliderLabels();
+      requestAnimationFrame(updateLoop);
+    });
+  </script>
+</body>
+</html>

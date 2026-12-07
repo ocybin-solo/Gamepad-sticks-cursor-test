@@ -9,4 +9,10 @@ Note: if you have Steam open, or are using a Steam Controller, then you may need
 
 
 If your gamepad is setup, try it this alternative cursor control style here :
+
 https://ocybin-solo.github.io/Gamepad-sticks-cursor-test/
+
+If you like the style of cursor control, I have published a desktop version which you can either build yourself or download the installer here :
+https://github.com/ocybin-solo/Xbox-Dual-Stick-Cursor
+
+
